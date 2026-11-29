@@ -62,12 +62,18 @@
       const s = Math.max(1, Math.min(maxScale || 1.6, (vw * 0.82) / r.width, (vh * 0.72) / r.height));
       const dx = r.x + scrollX + r.width / 2, dy = r.y + scrollY + r.height / 2;   // element centre, document coords
       const tx = vw / 2 + scrollX - dx * s, ty = vh / 2 + scrollY - dy * s;
+      clearTimeout(window.__demoUnzoomTimer); // a pending unzoom must not bring the scrollbar back mid-zoom
       document.documentElement.style.overflow = "hidden";
       document.body.style.transformOrigin = "0 0";
       document.body.style.transform = "translate(" + tx + "px," + ty + "px) scale(" + s + ")";
       return s;
     },
-    unzoom() { document.body.style.transform = ""; setTimeout(() => { document.documentElement.style.overflow = ""; }, 800); },
+    unzoom() {
+      if (!document.body.style.transform) return;
+      document.body.style.transform = "";
+      clearTimeout(window.__demoUnzoomTimer);
+      window.__demoUnzoomTimer = setTimeout(() => { document.documentElement.style.overflow = ""; }, 800);
+    },
   };
   window.__demo = api;
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", ensure); else ensure();
