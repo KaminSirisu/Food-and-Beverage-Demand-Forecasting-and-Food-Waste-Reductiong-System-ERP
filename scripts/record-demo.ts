@@ -339,6 +339,18 @@ async function main() {
     const scenes = ONLY.length ? SCENES.filter((s) => ONLY.includes(s.n)) : SCENES;
     const summary: string[] = [];
 
+    // Off camera: load today's sales so far (the header's Simulate button), so the order card and the forecast have data
+    // even if nobody pressed Live today. Same action as the button (manual 3.1.1 no. 6).
+    if (scenes.some((s) => s.n <= 4)) {
+        const ctx = await browser.newContext({ viewport: { width: W, height: H }, storageState: "e2e/.auth/manager.json" });
+        const page = await ctx.newPage();
+        await page.goto(BASE + "/", { waitUntil: "networkidle" });
+        await page.getByRole("button", { name: /Simulate Data Ingestion/ }).click().catch(() => {});
+        await page.locator("[data-sileo-toast]").first().waitFor({ timeout: 90_000 }).catch(() => {});
+        console.log("Synced today's sales so far (off camera)");
+        await ctx.close();
+    }
+
     for (const s of scenes) {
         console.log(`Scene ${s.n} · ${s.title}`);
         const ctx = await browser.newContext({
