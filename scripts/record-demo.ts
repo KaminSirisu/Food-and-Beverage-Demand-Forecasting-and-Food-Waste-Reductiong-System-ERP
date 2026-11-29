@@ -7,6 +7,9 @@
 //   npx tsx scripts/record-demo.ts 6 7 8          # only some scenes (re-takes)
 //   npx tsx scripts/record-demo.ts --headed       # watch it record
 //   npx tsx scripts/record-demo.ts --no-trigger   # don't fire the forecast / checkpoints, record what is there now
+//   npx tsx scripts/record-demo.ts --fake-clock 1 2 3 4 5   # film scenes at their caption time (13:25…14:00) any time
+//     of day: needs the dev server started with scripts/demo/fake-clock.mjs (see that file); the browser clock is
+//     set with Playwright and the server clock through out/demo/.clock-offset, reset to 0 at the end.
 //
 // Time-bound scenes: 1–4 need the order still open (record before the 14:00 cutoff). Scenes 2, 6 and 8 fire the real
 // engine on demand (scripts/demo/trigger.ts): the 13:30 forecast, the 14:05 Opportunity and the 18:00 Cheer checkpoint,
@@ -34,6 +37,22 @@ const args = process.argv.slice(2);
 const HEADED = args.includes("--headed");
 const TRIGGER = !args.includes("--no-trigger");
 const ONLY = args.filter((a) => /^\d+$/.test(a)).map(Number);
+const FAKE = args.includes("--fake-clock");
+const CLOCK_FILE = path.resolve("out/demo/.clock-offset");
+const PRELOAD = path.resolve("scripts/demo/fake-clock.mjs");
+
+/** Today's real Bangkok date at HH:mm, or null for a caption like "Closing". */
+function todayAt(hhmm: string): Date | null {
+    if (!/^\d{2}:\d{2}$/.test(hhmm)) return null;
+    const ymd = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Bangkok" }).format(new Date());
+    return new Date(`${ymd}T${hhmm}:00+07:00`);
+}
+/** --fake-clock: moves the dev server's clock (fake-clock.mjs reads the offset) to HH:mm today. */
+async function setServerClock(at: Date | null): Promise<void> {
+    if (!FAKE) return;
+    await writeFile(CLOCK_FILE, String(at ? at.getTime() - Date.now() : 0));
+    await sleep(600); // the preload re-reads the file every 300 ms
+}
 const run = promisify(execFile);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -41,7 +60,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function trigger(...cmd: string[]): Promise<void> {
     if (!TRIGGER) return;
     try {
-        const { stdout } = await run("npx", ["tsx", "--conditions", "react-server", "scripts/demo/trigger.ts", ...cmd], { timeout: 120_000 });
+        const env = FAKE ? { ...process.env, NODE_OPTIONS: `--import ${PRELOAD}`, DEMO_CLOCK_FILE: CLOCK_FILE } : process.env;
+        const { stdout } = await run("npx", ["tsx", "--conditions", "react-server", "scripts/demo/trigger.ts", ...cmd], { timeout: 120_000, env });
         console.log(`    trigger ${cmd.join(" ")} → ${stdout.trim()}`);
     } catch (e) {
         console.warn(`    trigger ${cmd.join(" ")} failed: ${(e as Error).message.split("\n")[0]}`);
@@ -93,6 +113,18 @@ class Director {
     private async rect(loc: Locator) {
         return loc.evaluate((el) => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; });
     }
+    /** Measures until the box stops moving (smooth scroll and zoom can still be settling). */
+    private async stableRect(loc: Locator) {
+        let r = await this.rect(loc);
+        for (let i = 0; i < 8; i++) {
+            await sleep(150);
+            const n = await this.rect(loc);
+            const moved = Math.abs(n.x - r.x) + Math.abs(n.y - r.y) + Math.abs(n.width - r.width) > 1;
+            r = n;
+            if (!moved) break;
+        }
+        return r;
+    }
     private async glide(x: number, y: number) {
         this.cursor = [x, y];
         await this.page.evaluate(([a, b]) => window.__demo.cursorTo(a, b), [x, y] as const);
@@ -110,12 +142,12 @@ class Director {
         await this.unzoom();
         await el.evaluate((e) => e.scrollIntoView({ block: "center", behavior: "smooth" }));
         await sleep(600);
-        let r = await this.rect(el);
+        let r = await this.stableRect(el);
         await this.glide(r.x + Math.min(r.width * 0.5, 160), r.y + Math.min(r.height * 0.5, 40));
         if (opts.zoom) {
             await this.page.evaluate(([rr, z]) => window.__demo.zoom(rr, z), [r, opts.zoom] as const);
-            await sleep(1000); // let the 750 ms zoom finish before measuring again
-            r = await this.rect(el);
+            await sleep(900); // the zoom takes 750 ms
+            r = await this.stableRect(el);
             await this.glide(r.x + Math.min(r.width * 0.5, 220), r.y + Math.min(r.height * 0.5, 60));
         }
         if (opts.ring !== false) await this.page.evaluate(([rr, p]) => window.__demo.ring(rr, p), [r, opts.pad ?? 10] as const);
@@ -162,7 +194,8 @@ const SCENES: Scene[] = [
             await d.say("It's 13:25 at Central Salaya. Somchai, the store manager, opens FreshWaste ERP.");
             await d.focus(p.locator("header").getByText("Simulate Data Ingestion").locator("xpath=ancestor::div[1]"), { pad: 8 });
             await d.say("Sales from the POS have been arriving all morning, a new batch every minute.");
-            if (!(await d.focus(p.getByText("Provisional · model updates at 13:30"), { zoom: 1.8 })))
+            // The badge's row (cutoff + Provisional), not the badge itself: hovering the badge opens its tooltip
+            if (!(await d.focus(p.getByText("Provisional · model updates at 13:30").locator(".."), { zoom: 1.8 })))
                 await d.focus(section(p, "Tomorrow's Factory Order").locator("h2"), { zoom: 1.6 });
             await d.say("Tomorrow's order shows a first guess for now: the average of the last four same weekdays.");
             await d.unzoom();
@@ -339,6 +372,19 @@ async function main() {
     const scenes = ONLY.length ? SCENES.filter((s) => ONLY.includes(s.n)) : SCENES;
     const summary: string[] = [];
 
+    // Off camera: load today's sales so far (the header's Simulate button), so the order card and the forecast have data
+    // even if nobody pressed Live today. Same action as the button (manual 3.1.1 no. 6).
+    if (scenes.some((s) => s.n <= 4)) {
+        await setServerClock(todayAt(scenes[0].clock));
+        const ctx = await browser.newContext({ viewport: { width: W, height: H }, storageState: "e2e/.auth/manager.json" });
+        const page = await ctx.newPage();
+        await page.goto(BASE + "/", { waitUntil: "networkidle" });
+        await page.getByRole("button", { name: /Simulate Data Ingestion/ }).click().catch(() => {});
+        await page.locator("[data-sileo-toast]").first().waitFor({ timeout: 90_000 }).catch(() => {});
+        console.log("Synced today's sales so far (off camera)");
+        await ctx.close();
+    }
+
     for (const s of scenes) {
         console.log(`Scene ${s.n} · ${s.title}`);
         const ctx = await browser.newContext({
@@ -347,6 +393,11 @@ async function main() {
             recordVideo: { dir: path.join(OUT, "raw"), size: { width: W, height: H } },
         });
         await ctx.addInitScript({ path: path.resolve("scripts/demo/overlay.js") });
+        const at = todayAt(s.clock);
+        if (FAKE && at) {
+            await setServerClock(at);
+            await ctx.clock.install({ time: at }); // browser clock (cutoff countdown, header) from the same moment
+        }
         const page = await ctx.newPage();
         const d = new Director(page);
         try {
@@ -367,6 +418,7 @@ async function main() {
         summary.push(`${base}.webm  ~${secs}s  ${d.cues.length} lines`);
     }
     await browser.close();
+    await setServerClock(null); // back to the real clock
     console.log(`\nSaved to ${OUT}:\n  ${summary.join("\n  ")}`);
 }
 

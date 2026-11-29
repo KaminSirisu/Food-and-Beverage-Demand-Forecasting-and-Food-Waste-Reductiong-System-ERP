@@ -52,8 +52,17 @@ async function main() {
                 where: { action: "CHECKPOINT_RUN", entityId: { in: [`${STORE_NO}:${day}:OPPORTUNITY`, `${STORE_NO}:${day}:CHEER`] } },
             });
             console.log(JSON.stringify({ deletedAlerts: alerts.count, deletedRunMarks: marks.count }));
+        } else if (cmd === "reset-order-day") {
+            // Re-take of scenes 1–5: undo today's earlier takes, so the order card is unconfirmed and "Provisional" again.
+            // Deletes tomorrow's order lines and today's MODEL forecast for tomorrow; the provisional baseline stays.
+            const tomorrow = new Date(todayDate().getTime() + 86_400_000);
+            const lines = await db.orderLine.deleteMany({ where: { storeNo: STORE_NO, deliveryDate: tomorrow } });
+            const fc = await db.forecast.deleteMany({
+                where: { storeNo: STORE_NO, targetDate: tomorrow, runAt: { gte: todayAt("00:00") }, modelVersion: { version: { not: "baseline-4w" } } },
+            });
+            console.log(JSON.stringify({ deletedOrderLines: lines.count, deletedModelForecastRows: fc.count }));
         } else {
-            console.error("Usage: trigger.ts forecast | checkpoint OPPORTUNITY|CHEER [HH:mm] | reset-checkpoints");
+            console.error("Usage: trigger.ts forecast | checkpoint OPPORTUNITY|CHEER [HH:mm] | reset-checkpoints | reset-order-day");
             process.exitCode = 1;
         }
     } finally {
