@@ -79,6 +79,12 @@ export function formatShortDate(date: Date): string {
     return new Intl.DateTimeFormat("en-GB", { timeZone: TimeZone, day: "numeric", month: "short" }).format(date);
 }
 // Bangkok midnight as a real instant (UTC+7, no DST) — for timestamp columns like taken_at
+/** Bangkok midnight of the REAL calendar day, as an instant. For comparing with real timestamps (alert createdAt):
+ *  in T1 demo mode startOfToday() is the demo day (e.g. 2023), which every real timestamp is after. */
+export function realStartOfToday(now = new Date()): Date {
+    return new Date(`${bangkokYmd(now)}T00:00:00+07:00`);
+}
+
 export function startOfToday(now = new Date()): Date {
     return new Date(todayDate(now).getTime() - 7 * 3_600_000);
 }
